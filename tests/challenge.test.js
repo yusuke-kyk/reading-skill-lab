@@ -41,3 +41,13 @@ test('破損・保存不能を警告し一時記録、削除失敗では保持',
     assert.equal(repo.reset(),false);assert.equal(repo.getEvents().length,1);
   }
 });
+
+test('既定のブラウザータイマーAPIをglobalThisを受信先にして呼び、停止は1回のみ',()=>{
+  const schedule=globalThis.setInterval,cancel=globalThis.clearInterval;let cancelled=0;
+  try {
+    globalThis.setInterval=function(){assert.equal(this,globalThis);return 42};
+    globalThis.clearInterval=function(handle){assert.equal(this,globalThis);assert.equal(handle,42);cancelled++};
+    const timer=new QuestionTimer({onTick(){},onExpire(){}});
+    timer.claim();timer.stop();timer.refresh();assert.equal(cancelled,1);
+  } finally {globalThis.setInterval=schedule;globalThis.clearInterval=cancel}
+});
