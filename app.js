@@ -1,3 +1,4 @@
+import {QuestionTimer, TimeoutRepository} from './challenge.js';
 import {CheckRepository, createCheckPlan, completeCheck, checkSummary} from './check.js';
 import {analyzeLearning, formatRate} from './analytics.js';
 import {ProgressRepository} from './progress.js';
@@ -5,13 +6,20 @@ import {questionKey, latestAttempts, selectQuestions, validateBank} from './quiz
 const app = document.querySelector('#app');
 const repo = new ProgressRepository();
 const checks = new CheckRepository();
+const timeouts = new TimeoutRepository();
+let activeTimer;
+const refreshTimer = () => activeTimer?.refresh();
+document.addEventListener?.('visibilitychange',refreshTimer);
+window.addEventListener?.('pageshow',refreshTimer);
+
 let bank, questions, session, setup;
 const e = value => String(value).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const pct = (correct,total) => total ? Math.round(correct / total * 100) + '%' : '—';
 const categoryName = id => bank.categories.find(c => c.id === id)?.name || id;
 const descriptions = ['主語と述語のつながりを読む','指示語が指すものを見つける','言い換えた文の意味を比べる','条件から確かなことを導く','文章と表の情報を照らし合わせる','言葉の定義を具体例に結びつける','理数の定義を使って判断する'];
 function render(html) {
-  app.innerHTML = `${repo.warning ? `<p class="notice" role="alert">${e(repo.warning)}</p>` : ''}${html}`;
+  activeTimer?.stop(); activeTimer = null;
+  app.innerHTML = `${repo.warning ? `<p class="notice" role="alert">${e(repo.warning)}</p>` : ''}${timeouts.warning ? `<p class="notice" role="alert">${e(timeouts.warning)}</p>` : ''}${html}`;
   app.focus(); window.scrollTo(0,0);
 }
 function reviewPool() { const latest = latestAttempts(repo.getAttempts()); return questions.filter(q => latest.get(questionKey(q))?.isCorrect === false); }
@@ -19,6 +27,7 @@ function home() {
   const attempts = repo.getAttempts(), latest = latestAttempts(attempts), waiting = reviewPool().length;
   render(`${checks.warning ? `<p class="notice" role="alert">${e(checks.warning)}</p>` : ''}<section class="intro"><p class="eyebrow">READING SKILL LAB</p><h1>「読めた」を、<br class="mobile-break">確かな力に。</h1><p class="muted">一問ずつ、じっくり。7つの分野から読解の練習を始めましょう。</p></section>
   <section class="stats" aria-label="学習実績"><div><span>累計解答回数</span><strong>${attempts.length}<small> 回</small></strong></div><div><span>累計正答率</span><strong>${pct(attempts.filter(a => a.isCorrect).length,attempts.length)}</strong></div><div><span>復習待ち</span><strong>${waiting}<small> 問</small></strong></div></section>
+  <p class="muted">時間切れの記録：${timeouts.getEvents().length}回（無回答として別集計・通常の正答率には含めません）</p>
   <button class="mode report-link" id="check"><span><b>読解力チェック</b><small>7分野 × 3問で、次に学ぶ分野を見つける</small></span><span aria-hidden="true">→</span></button>
   <button class="mode report-link" id="report"><span><b>学習レポート</b><small>初回と最新の正答率から、次に学ぶ分野を見つける</small></span><span aria-hidden="true">→</span></button>
   <nav class="modes" aria-label="トレーニングモード"><button class="mode" data-mode="random"><span class="mode-icon" aria-hidden="true">⇄</span><span><b>ランダム</b><small>7分野をまぜてトレーニング</small></span><span aria-hidden="true">→</span></button><button class="mode" data-mode="review"><span class="mode-icon" aria-hidden="true">↻</span><span><b>間違い直し</b><small>${waiting ? `${waiting}問をもう一度、理解へ` : '復習待ちはありません'}</small></span><span aria-hidden="true">→</span></button></nav>
@@ -30,7 +39,7 @@ function home() {
   app.querySelectorAll('[data-category]').forEach(b => b.onclick = () => showSetup('category',b.dataset.category));
   document.querySelector('#check').onclick = showCheckSetup;
   document.querySelector('#report').onclick = showReport;
-  document.querySelector('#reset').onclick = () => { if (confirm('このブラウザーの通常演習・読解力チェックの解答履歴と、診断テストの保存結果をすべて削除します。この操作は取り消せません。削除しますか？')) { repo.resetProgress(); checks.resetResults(); session = null; setup = null; home(); } };
+  document.querySelector('#reset').onclick = () => { if (confirm('このブラウザーの通常演習・読解力チェックの解答履歴と、診断テストの保存結果、時間切れ記録をすべて削除します。この操作は取り消せません。削除しますか？')) { repo.resetProgress(); checks.resetResults(); timeouts.reset(); session = null; setup = null; home(); } };
 }
 const checkDisclaimer = '独自の練習問題による参考チェックです。公式RSTのスコアや能力判定ではありません。';
 function showCheckSetup() {
@@ -74,12 +83,12 @@ function showSetup(mode, category) {
   setup.pool = pool;
   const title = mode === 'category' ? categoryName(category) : mode === 'review' ? '間違い直し' : 'ランダムトレーニング';
   const latest = latestAttempts(repo.getAttempts());
-  render(`<button class="text-button" id="home">← ホームに戻る</button><section class="panel setup"><p class="eyebrow">トレーニングの準備</p><h1>${e(title)}</h1>${pool.length ? `<p class="muted">対象は${pool.length}問です。少ない場合は、出題数を自動調整します。</p>${pool.every(q => latest.has(questionKey(q))) ? '<p class="notice">すべて挑戦済みです。学習済みの問題をもう一度出題します。</p>' : ''}<form id="setup-form"><fieldset><legend>問題数</legend><div class="count-options">${[['5','5問'],['10','10問'],['all','全問']].map(([v,t],i) => `<label><input type="radio" name="count" value="${v}" ${i===0?'checked':''}> ${t}</label>`).join('')}</div></fieldset><label class="check"><input type="checkbox" name="prioritize" checked> 未挑戦問題を優先</label><button class="primary" type="submit">開始する →</button></form>` : '<p class="empty">復習待ちはありません。<br>分野別やランダムで練習を続けましょう。</p>'}</section>`);
+  render(`<button class="text-button" id="home">← ホームに戻る</button><section class="panel setup"><p class="eyebrow">トレーニングの準備</p><h1>${e(title)}</h1>${pool.length ? `<p class="muted">対象は${pool.length}問です。少ない場合は、出題数を自動調整します。</p>${pool.every(q => latest.has(questionKey(q))) ? '<p class="notice">すべて挑戦済みです。学習済みの問題をもう一度出題します。</p>' : ''}<form id="setup-form">${mode !== 'review' ? '<fieldset class="pace-options"><legend>演習モード</legend><label><input type="radio" name="pace" value="normal" checked> 通常モード（時間無制限）</label><label><input type="radio" name="pace" value="timed"> 上級チャレンジ（時間制限あり・1問60秒）</label><p class="muted">時間切れは無回答として別に記録し、通常の正答率には含めません。解説を読む時間は無制限です。</p></fieldset>' : ''}<fieldset><legend>問題数</legend><div class="count-options">${[['5','5問'],['10','10問'],['all','全問']].map(([v,t],i) => `<label><input type="radio" name="count" value="${v}" ${i===0?'checked':''}> ${t}</label>`).join('')}</div></fieldset><label class="check"><input type="checkbox" name="prioritize" checked> 未挑戦問題を優先</label><button class="primary" type="submit">開始する →</button></form>` : '<p class="empty">復習待ちはありません。<br>分野別やランダムで練習を続けましょう。</p>'}</section>`);
   document.querySelector('#home').onclick = home;
   const form = document.querySelector('#setup-form');
   if (form) form.onsubmit = event => {
     event.preventDefault();
-    session = {id: crypto.randomUUID(), questions: selectQuestions(pool,repo.getAttempts(),form.elements.count.value,form.elements.prioritize.checked), index:0, answers:[], locked:false};
+    session = {id: crypto.randomUUID(), timed: mode !== 'review' && form.elements.pace?.value === 'timed', questions: selectQuestions(pool,repo.getAttempts(),form.elements.count.value,form.elements.prioritize.checked), index:0, answers:[], locked:false};
     showQuestion();
   };
 }
@@ -91,16 +100,36 @@ function visual(q) {
 function explanation(q, selected) { return `<p><b>正解：${e(q.answer)}．${e(q.options.find(o => o.id === q.answer).text)}</b></p><p>${e(q.explanation)}</p><div class="trap"><b>着眼点</b><p>${e(q.trap)}</p></div>${selected ? `<p class="muted">あなたの解答：${e(selected)}</p>` : ''}`; }
 function showQuestion() {
   const q = session.questions[session.index]; session.locked = false;
-  render(`<div class="question-top"><button class="text-button" id="quit">ホームに戻る</button><span>${session.index+1} / ${session.questions.length} 問</span></div><progress value="${session.index+1}" max="${session.questions.length}" aria-label="出題の進捗"></progress><section class="panel question"><div class="badges"><span>${e(categoryName(q.category))}</span><span>${{basic:'基礎',standard:'標準',advanced:'発展'}[q.difficulty]}</span>${q.status==='pilot'?'<span class="pilot">試作問題</span>':''}</div><h1 class="question-title">${e(q.question)}</h1>${q.passage ? `<div class="passage">${e(q.passage)}</div>` : ''}${visual(q)}<form id="answer-form"><fieldset><legend class="muted">答えを一つ選んでください</legend><div class="options">${q.options.map(o => `<label class="option"><input type="radio" name="answer" value="${o.id}" required><span class="option-letter">${o.id}</span><span>${e(o.text)}</span></label>`).join('')}</div></fieldset><button class="primary" id="submit" disabled>解答する</button></form><div id="feedback" role="status" aria-live="polite"></div></section>`);
-  document.querySelector('#quit').onclick = () => { if(confirm(session.mode === 'check' ? 'チェックを途中終了しますか？ 完了結果は保存されません。確定済みの解答は学習履歴に残ります。' : '今回のトレーニングを終了してホームに戻りますか？ 確定済みの解答は記録されています。')) home(); };
+  const timed = session.timed === true && session.mode !== 'check';
+  render(`<div class="question-top"><button class="text-button" id="quit">ホームに戻る</button><span>${session.index+1} / ${session.questions.length} 問</span></div><progress value="${session.index+1}" max="${session.questions.length}" aria-label="出題の進捗"></progress>${timed ? '<section class="question-timer" aria-label="制限時間"><div><b>上級チャレンジ</b><span id="remaining" role="timer" aria-live="off">残り60秒</span></div><progress id="time-bar" value="60" max="60" aria-label="残り時間（秒）"></progress></section>' : ''}<section class="panel question"><div class="badges"><span>${e(categoryName(q.category))}</span><span>${{basic:'基礎',standard:'標準',advanced:'発展'}[q.difficulty]}</span>${q.status==='pilot'?'<span class="pilot">試作問題</span>':''}</div><h1 class="question-title">${e(q.question)}</h1>${q.passage ? `<div class="passage">${e(q.passage)}</div>` : ''}${visual(q)}<form id="answer-form"><fieldset><legend class="muted">答えを一つ選んでください</legend><div class="options">${q.options.map(o => `<label class="option"><input type="radio" name="answer" value="${o.id}" required><span class="option-letter">${o.id}</span><span>${e(o.text)}</span></label>`).join('')}</div></fieldset><button class="primary" id="submit" disabled>解答する</button></form><div id="feedback" role="status" aria-live="polite"></div></section>`);
+  document.querySelector('#quit').onclick = () => { if(confirm(session.mode === 'check' ? 'チェックを途中終了しますか？ 完了結果は保存されません。確定済みの解答は学習履歴に残ります。' : '今回のトレーニングを終了してホームに戻りますか？ 確定済みの解答は記録されています。')) home(); else activeTimer?.refresh(); };
   const form = document.querySelector('#answer-form'), submit = document.querySelector('#submit');
   form.onchange = () => { if (!session.locked) submit.disabled = false; };
-  form.onsubmit = event => {
-    event.preventDefault(); if (session.locked || !form.elements.answer.value) return;
+  let questionTimer;
+  const finishAnswer = () => {
+    if (session.locked) return;
+    const remaining = questionTimer?.remaining();
+    const outcome = questionTimer?.claim();
+    if (timed && outcome === null) return;
+    const timedOut = outcome === 'timeout';
+    if (timed) {
+      const bar = document.querySelector('#time-bar');
+      bar.value = remaining / 1000;
+      bar.classList.toggle('urgent',remaining <= 10_000);
+      document.querySelector('#remaining').textContent = `残り${Math.ceil(remaining / 1000)}秒`;
+    }
+    if (!timedOut && !form.elements.answer.value) return;
     session.locked = true;
-    const selected = form.elements.answer.value, isCorrect = selected === q.answer;
-    repo.recordAttempt({questionKey:questionKey(q), category:q.category, selected, isCorrect, answeredAt:new Date().toISOString(), sessionId:session.id});
-    session.answers.push({q,selected,isCorrect});
+    const selected = timedOut ? null : form.elements.answer.value;
+    const isCorrect = !timedOut && selected === q.answer;
+    if (timedOut) {
+      timeouts.record({questionKey:questionKey(q),category:q.category,sessionId:session.id,timedOutAt:new Date().toISOString()});
+      document.querySelector('#remaining').textContent = '時間切れ（残り0秒）';
+      document.querySelector('#time-bar').value = 0;
+    } else {
+      repo.recordAttempt({questionKey:questionKey(q), category:q.category, selected, isCorrect, answeredAt:new Date().toISOString(), sessionId:session.id});
+    }
+    session.answers.push({q,selected,isCorrect,...(timedOut ? {timedOut:true} : {})});
     form.querySelectorAll('input,button').forEach(el => el.disabled = true);
     if (session.mode === 'check') {
       const feedback = document.querySelector('#feedback');
@@ -114,14 +143,33 @@ function showQuestion() {
     }
     form.querySelectorAll('.option').forEach(label => { if (label.querySelector('input').value === q.answer) label.classList.add('correct'); });
     const feedback = document.querySelector('#feedback');
-    feedback.innerHTML = `<div class="feedback ${isCorrect?'success':'failure'}" tabindex="-1"><h2>${isCorrect?'○ 正解':'× 不正解'}</h2>${explanation(q)}${repo.warning ? `<p class="notice">${e(repo.warning)}</p>` : ''}</div><button class="primary" id="next">${session.index+1 === session.questions.length?'結果を見る':'次の問題へ'} →</button>`;
+    feedback.innerHTML = `<div class="feedback ${isCorrect?'success':'failure'}" tabindex="-1"><h2>${timedOut?'時間切れ（無回答）':isCorrect?'○ 正解':'× 不正解'}</h2>${explanation(q)}${timeouts.warning ? `<p class="notice">${e(timeouts.warning)}</p>` : ''}${repo.warning ? `<p class="notice">${e(repo.warning)}</p>` : ''}</div><button class="primary" id="next">${session.index+1 === session.questions.length?'結果を見る':'次の問題へ'} →</button>`;
     feedback.querySelector('.feedback').focus();
     document.querySelector('#next').onclick = () => { if (++session.index < session.questions.length) showQuestion(); else showResult(); };
   };
+  form.onsubmit = event => {
+    event.preventDefault();
+    if (session.locked) return;
+    if (!form.elements.answer.value && !(questionTimer && questionTimer.remaining() === 0)) return;
+    finishAnswer();
+  };
+  if (timed) {
+    questionTimer = new QuestionTimer({
+      onTick: remaining => {
+        document.querySelector('#remaining').textContent = `残り${Math.ceil(remaining / 1000)}秒`;
+        const bar = document.querySelector('#time-bar');
+        bar.value = remaining / 1000;
+        bar.classList.toggle('urgent',remaining <= 10_000);
+      },
+      onExpire: finishAnswer
+    });
+    activeTimer = questionTimer;
+  }
+
 }
 function showResult() {
-  const correct = session.answers.filter(a => a.isCorrect).length, wrong = session.answers.filter(a => !a.isCorrect);
-  render(`<section class="panel result"><p class="eyebrow">トレーニング完了</p><h1>おつかれさまでした。</h1><p class="score">${correct}<small> / ${session.questions.length} 問正解</small></p><p>今回の正答率 <b>${pct(correct,session.questions.length)}</b></p><p class="muted">${wrong.length ? '解説を読み返して、理解を一歩深めましょう。' : 'すべて正解です。この調子で続けましょう。'}</p><button class="primary" id="again">${setup.mode==='category'?'同じ分野をもう一度':'同じモードをもう一度'}</button><button class="secondary" id="home">ホームに戻る</button></section><section class="result-review"><h2>今回の間違いを振り返る <small>${wrong.length}問</small></h2>${wrong.map(a => `<details><summary>${e(a.q.question)}<span>解説を見る</span></summary>${a.q.passage?`<p>${e(a.q.passage)}</p>`:''}${visual(a.q)}${explanation(a.q,a.selected)}</details>`).join('') || '<p class="muted">今回の誤答はありません。</p>'}</section>`);
+  const correct = session.answers.filter(a => a.isCorrect).length, wrong = session.answers.filter(a => !a.isCorrect), expired = session.answers.filter(a => a.timedOut).length;
+  render(`<section class="panel result"><p class="eyebrow">トレーニング完了</p><h1>おつかれさまでした。</h1><p class="score">${correct}<small> / ${session.questions.length} 問正解</small></p><p>正解数 ${correct}問 ／ 不正解数 ${wrong.length-expired}問 ／ 時間切れ数 ${expired}問</p><p>今回の正答率（時間切れを除く） <b>${pct(correct,session.answers.length-expired)}</b></p><p class="muted">${wrong.length ? '解説を読み返して、理解を一歩深めましょう。' : 'すべて正解です。この調子で続けましょう。'}</p><button class="primary" id="again">${setup.mode==='category'?'同じ分野をもう一度':'同じモードをもう一度'}</button><button class="secondary" id="home">ホームに戻る</button></section><section class="result-review"><h2>今回の間違いを振り返る <small>${wrong.length}問</small></h2>${wrong.map(a => `<details><summary>${e(a.q.question)}<span>${a.timedOut?'時間切れ（無回答）・':''}解説を見る</span></summary>${a.q.passage?`<p>${e(a.q.passage)}</p>`:''}${visual(a.q)}${explanation(a.q,a.selected)}</details>`).join('') || '<p class="muted">今回の誤答はありません。</p>'}</section>`);
   document.querySelector('#home').onclick = home;
   document.querySelector('#again').onclick = () => showSetup(setup.mode,setup.category);
 }
