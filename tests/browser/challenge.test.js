@@ -15,10 +15,10 @@ before(async()=>{
     const pathname=new URL(req.url,'http://localhost').pathname;
     if(pathname==='/favicon.ico'){res.writeHead(204).end();return}
     const name=pathname.replace(/^\/reading-skill-lab\//,'')||'index.html';
-    if(!/^(?:index\.html|styles\.css|[a-z]+\.js|data\/questions\.json)$/.test(name)){res.writeHead(404).end();return}
+    if(!/^(?:index\.html|styles\.css|[a-z]+\.js|data\/questions\.json|assets\/jb\.png)$/.test(name)){res.writeHead(404).end();return}
     try {
       const body=await readFile(new URL(name,root));
-      const type=name.endsWith('.js')?'text/javascript':name.endsWith('.css')?'text/css':name.endsWith('.json')?'application/json':'text/html';
+      const type=name.endsWith('.png')?'image/png':name.endsWith('.js')?'text/javascript':name.endsWith('.css')?'text/css':name.endsWith('.json')?'application/json':'text/html';
       res.writeHead(200,{'Content-Type':`${type}; charset=utf-8`});res.end(body);
     } catch {res.writeHead(404).end()}
   });
